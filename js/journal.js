@@ -125,9 +125,13 @@ function addMissing(list, records, keys) {
   }
 }
 
-/** Unfinished and to-do lines from a spreadsheet that were never written down as done, newest first. */
+/** Unfinished and to-do lines that are new to the journal and were never written down as done, newest first. */
 export function maybeOpen(book, db) {
-  const known = [...book.entries, ...(db?.entries ?? [])].flatMap((e) => e.done ?? []).concat((db?.tasks ?? []).map((t) => t.text));
+  const known = [
+    ...book.entries.flatMap((e) => e.done ?? []),
+    ...(db?.entries ?? []).flatMap((e) => ENTRY_LISTS.flatMap(({ key }) => e[key])),
+    ...(db?.tasks ?? []).map((t) => t.text),
+  ];
   const found = [];
   for (const e of [...book.entries].sort((a, b) => b.date.localeCompare(a.date))) {
     for (const text of [...(e.unfinished ?? []), ...(e.planned ?? [])]) {

@@ -135,3 +135,10 @@ test('other files are refused with a clear message', async () => {
   await assert.rejects(readWorkbook(new Blob(['hello'])), /not a readable/);
   await assert.rejects(readWorkbook(new Blob([])), /not a readable/);
 });
+
+test('importing again does not offer lines the journal already has', () => {
+  const book = { title: '', entries: [{ date: D, done: [], unfinished: [], planned: ['Finished since'] }], parts: [], inventory: [], tasks: [] };
+  const db = applyOp(emptyJournal(), 'importWorkbook', book);
+  assert.equal(db.tasks.length, 0);
+  assert.deepEqual(maybeOpen(book, db), []);
+});

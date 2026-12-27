@@ -275,19 +275,25 @@ function askFirst({ title, body, action, onaction, oncancel }) {
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const contents = (x) => [count(x.entries.length, 'day'), count(x.parts.length, 'purchase'), count(x.inventory.length, 'inventory item'), count(x.tasks.length, 'task')].join(', ');
 
-/** Shows what was found in a spreadsheet, and which unfinished lines should become open tasks. */
+/** Shows what was found in a spreadsheet, and which unfinished lines were finished since. The rest become open tasks. */
 function reviewWorkbook(book, done) {
-  const choices = book.hasTasks ? [] : maybeOpen(book, db).map((task) => ({ task, box: h('input', { type: 'checkbox' }) }));
+  const tally = h('p', { className: 'muted', role: 'status' });
+  const choices = book.hasTasks ? [] : maybeOpen(book, db).map((task) => ({ task, box: h('input', { type: 'checkbox', onchange: () => recount() }) }));
+  const stillOpen = () => choices.filter((c) => !c.box.checked).map((c) => c.task);
+  const recount = () => { tally.textContent = `${count(stillOpen().length, 'open task')} will be added.`; };
+  const checkAll = (checked) => { for (const { box } of choices) box.checked = checked; recount(); };
+  recount();
   askFirst({
     title: 'Import this spreadsheet?',
     action: 'Import',
     body: h('div', { className: 'stack' },
       h('p', {}, `Found ${contents(book)}. New records are added, and anything already in the journal is left alone.`),
       book.warnings.length > 0 && h('ul', { className: 'error' }, book.warnings.map((w) => h('li', {}, w))),
-      choices.length > 0 && h('div', {}, h('h3', {}, 'Tick anything still open'), h('p', { className: 'muted' }, 'These were unfinished or to-do and were not written down word for word as done.'),
+      choices.length > 0 && h('div', {}, h('h3', {}, 'Check anything you finished'), h('p', { className: 'muted' }, 'Anything left unchecked becomes an open task.'),
+        h('div', { className: 'row' }, button('Check all', () => checkAll(true)), button('Uncheck all', () => checkAll(false)), tally),
         h('ul', { className: 'tasks' }, choices.map(({ task, box }) => h('li', {}, h('label', {}, box, h('span', {}, task.text)), h('span', { className: 'muted' }, shortDate(task.created))))))),
     onaction: async () => {
-      const picked = { ...book, tasks: [...book.tasks, ...choices.filter((c) => c.box.checked).map((c) => c.task)] };
+      const picked = { ...book, tasks: [...book.tasks, ...stillOpen()] };
       db = await file.update((latest) => applyOp(latest, 'importWorkbook', picked));
       done();
       toast(db.log.at(-1).text);
