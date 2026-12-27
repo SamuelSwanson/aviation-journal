@@ -1,0 +1,9 @@
+# Never commit real journal records.
+node_modules/
+*.xlsx
+*.csv
+*.zip
+*.json
+!package.json
+data/
+backups/
