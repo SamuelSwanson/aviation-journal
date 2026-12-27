@@ -1,10 +1,11 @@
 import { ENTRY_LISTS, PART_FIELDS, ITEM_FIELDS, partTotals, sum } from './schema.js';
-import { UserError, applyOp, cleanJournal } from './journal.js';
+import { UserError, applyOp, cleanJournal, maybeOpen } from './journal.js';
 import { JournalFile, MemoryFolder } from './store.js';
 import { Drive, googleSignIn, loadGoogle } from './drive.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { buildPrompt, readAnswer } from './ask.js';
 import { workbook } from './xlsx.js';
+import { readWorkbook } from './xlsx-read.js';
 import { practiceJournal } from './practice.js';
 
 const $ = (id) => document.getElementById(id);
@@ -256,39 +257,79 @@ function download(name, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
-/** A button that opens a file and hands over a checked journal. */
-function importButton(text, use) {
-  const input = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+/** Asks before doing something. Problems show in the dialog, so it can be tried again. */
+function askFirst({ title, body, action, onaction, oncancel }) {
+  const problem = h('p', { className: 'error', role: 'alert' });
+  const go = button(action, async () => {
+    go.disabled = true;
+    problem.textContent = '';
+    try { await onaction(); dialog.close(); } catch (e) { problem.textContent = e.message; }
+    go.disabled = false;
+  }, 'primary');
+  const dialog = h('dialog', { onclose: () => { dialog.remove(); oncancel?.(); } },
+    h('h2', {}, title), body, problem, h('div', { className: 'row' }, go, button('Cancel', () => dialog.close(), 'quiet')));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const contents = (x) => [count(x.entries.length, 'day'), count(x.parts.length, 'purchase'), count(x.inventory.length, 'inventory item'), count(x.tasks.length, 'task')].join(', ');
+
+/** Shows what was found in a spreadsheet, and which unfinished lines should become open tasks. */
+function reviewWorkbook(book, done) {
+  const choices = book.hasTasks ? [] : maybeOpen(book, db).map((task) => ({ task, box: h('input', { type: 'checkbox' }) }));
+  askFirst({
+    title: 'Import this spreadsheet?',
+    action: 'Import',
+    body: h('div', { className: 'stack' },
+      h('p', {}, `Found ${contents(book)}. New records are added, and anything already in the journal is left alone.`),
+      book.warnings.length > 0 && h('ul', { className: 'error' }, book.warnings.map((w) => h('li', {}, w))),
+      choices.length > 0 && h('div', {}, h('h3', {}, 'Tick anything still open'), h('p', { className: 'muted' }, 'These were unfinished or to-do and were not written down word for word as done.'),
+        h('ul', { className: 'tasks' }, choices.map(({ task, box }) => h('li', {}, h('label', {}, box, h('span', {}, task.text)), h('span', { className: 'muted' }, shortDate(task.created))))))),
+    onaction: async () => {
+      const picked = { ...book, tasks: [...book.tasks, ...choices.filter((c) => c.box.checked).map((c) => c.task)] };
+      db = await file.update((latest) => applyOp(latest, 'importWorkbook', picked));
+      done();
+      toast(db.log.at(-1).text);
+    },
+  });
+}
+
+/** A backup replaces the journal, so ask first when there is something to replace. */
+async function restoreBackup(journal, done) {
+  const replace = async () => {
+    db = await file.replace(journal);
+    drafts.clear();
+    done();
+    toast(`Opened ${contents(journal)}.`);
+  };
+  if (!db) return replace();
+  return askFirst({ title: 'Replace the journal?', action: 'Replace everything', onaction: replace,
+    body: h('p', {}, `That backup has ${contents(journal)}. It replaces everything here. A copy of the current journal is saved in the backups folder first.`) });
+}
+
+function importButton(done, cls) {
+  const input = h('input', { type: 'file', accept: '.xlsx,.json', hidden: true, onchange: async () => {
     const [picked] = input.files;
     input.value = '';
     if (!picked) return;
     try {
+      if (/\.xlsx$/i.test(picked.name)) return reviewWorkbook(await readWorkbook(picked), done);
       let raw;
-      try { raw = JSON.parse(await picked.text()); } catch { throw new UserError('That is not an Aviation Journal file.'); }
-      await use(cleanJournal(raw));
+      try { raw = JSON.parse(await picked.text()); } catch { throw new UserError('Pick an Excel file (.xlsx) or a backup from this site (.json).'); }
+      await restoreBackup(cleanJournal(raw), done);
     } catch (e) { explain(e); }
   } });
-  return h('span', {}, button(text, () => input.click()), input);
+  return h('span', {}, button('Import Excel or backup', () => input.click(), cls), input);
 }
 
-async function replaceJournal(journal) {
-  toast('Saving…');
-  db = await file.replace(journal);
-  drafts.clear();
-  render();
-  toast(`Imported ${journal.entries.length} days, ${journal.tasks.length} tasks, ${journal.parts.length} purchases and ${journal.inventory.length} inventory items.`);
-}
+const exportExcel = () => download(`Aircraft_Journal_${today()}.xlsx`, workbook(db));
+const exportBackup = () => download(`aviation-journal-${today()}.json`, new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }));
 
 function filesCard() {
-  const confirmBox = h('div', {});
-  const pick = importButton('Restore from a file', (journal) => {
-    confirmBox.replaceChildren(h('p', {}, `Replace everything here with that file (${journal.entries.length} days, ${journal.tasks.length} tasks)? A copy of the current journal is saved in the backups folder first.`),
-      h('div', { className: 'row' }, button('Replace everything', () => replaceJournal(journal).catch(explain), 'danger'), button('Cancel', () => confirmBox.replaceChildren(), 'quiet')));
-  });
-  return h('details', { className: 'card' }, h('summary', {}, 'Backup and files'),
-    h('p', { className: 'muted' }, drive ? 'The journal is in the "Aviation Journal" folder in your Google Drive. A copy from each day it changed is in its backups folder.' : 'Practice mode: nothing here is kept.'),
-    h('div', { className: 'row' }, button('Download a backup', () => download(`aviation-journal-${today()}.json`, new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }))), pick),
-    confirmBox);
+  return h('section', { className: 'card' }, h('h2', {}, 'Import and export'),
+    h('div', { className: 'row' }, importButton(render), button('Export Excel', exportExcel), button('Download backup', exportBackup)),
+    h('p', { className: 'muted' }, drive ? 'The journal is kept in the "Aviation Journal" folder in your Google Drive, with a backup from each day it changed.' : 'Practice mode: nothing here is kept.'));
 }
 
 // ChatGPT
@@ -345,7 +386,7 @@ function addAnswer(text) {
 $('ask-form').addEventListener('submit', copyForChatGPT);
 $('answer-form').addEventListener('submit', (e) => { e.preventDefault(); addAnswer($('answer-input').value); });
 $('ask-hints').append(...["What's still open?", 'What changed this week?', 'How much have I saved on parts?'].map((t) => button(t, () => { $('ask-input').value = t; })));
-$('export').addEventListener('click', () => download(`Aircraft_Journal_${today()}.xlsx`, workbook(db)));
+$('export').addEventListener('click', exportExcel);
 $('sign-out').addEventListener('click', () => location.replace(location.pathname));
 
 // Opening the journal
@@ -361,14 +402,10 @@ function start() {
 
 /** Google's sign-in lasts about an hour. Asking again needs a tap, so this shows a button. */
 const askToReconnect = (d) => new Promise((resolve, reject) => {
-  const problem = h('p', { className: 'error', role: 'alert' });
-  const dialog = h('dialog', { onclose: () => { dialog.remove(); reject(new UserError('Not saved: the journal is not connected to Google Drive.')); } },
-    h('h2', {}, 'Reconnect to Google Drive'), h('p', {}, 'Google signs you out after about an hour. Reconnect to keep going. Nothing you typed is lost.'), problem,
-    h('div', { className: 'row' }, button('Reconnect', async () => {
-      try { await d.signIn(); resolve(); dialog.close(); } catch (e) { problem.textContent = e.message; }
-    }, 'primary'), button('Cancel', () => dialog.close(), 'quiet')));
-  document.body.append(dialog);
-  dialog.showModal();
+  askFirst({ title: 'Reconnect to Google Drive', action: 'Reconnect',
+    body: h('p', {}, 'Google signs you out after about an hour. Reconnect to keep going. Nothing you typed is lost.'),
+    onaction: async () => { await d.signIn(); resolve(); },
+    oncancel: () => reject(new UserError('Not saved: the journal is not connected to Google Drive.')) });
 });
 
 async function openDrive() {
@@ -380,8 +417,8 @@ async function openDrive() {
   drive = d;
   file = opened;
   if (found) { db = found; return start(); }
-  welcome(h('p', {}, 'You are signed in, and there is no journal in this Google Drive yet. If someone sent you a journal file, import it here.'),
-    h('div', { className: 'row' }, importButton('Import a journal file', async (journal) => { await replaceJournal(journal); start(); }),
+  welcome(h('p', {}, 'You are signed in, and there is no journal in this Google Drive yet. Import your spreadsheet or a file someone sent you, or start empty.'),
+    h('div', { className: 'row' }, importButton(start, 'primary'),
       button('Start empty', async () => { try { db = await file.update((x) => x); start(); } catch (e) { explain(e); } }, 'quiet')));
 }
 

@@ -113,6 +113,30 @@ function tableOps(list, fields, nameKey, what) {
   return { save, remove };
 }
 
+/** Adds records that aren't there yet. Two identical rows in a file, such as two of the same wheel, both count. */
+function addMissing(list, records, keys) {
+  const print = (r) => JSON.stringify(keys.map((k) => (typeof r[k] === 'string' ? r[k].toLowerCase() : r[k])));
+  const have = new Map();
+  for (const r of list) have.set(print(r), (have.get(print(r)) ?? 0) + 1);
+  for (const r of records) {
+    const left = have.get(print(r)) ?? 0;
+    if (left) have.set(print(r), left - 1);
+    else list.push({ id: crypto.randomUUID(), ...r });
+  }
+}
+
+/** Unfinished and to-do lines from a spreadsheet that were never written down as done, newest first. */
+export function maybeOpen(book, db) {
+  const known = [...book.entries, ...(db?.entries ?? [])].flatMap((e) => e.done ?? []).concat((db?.tasks ?? []).map((t) => t.text));
+  const found = [];
+  for (const e of [...book.entries].sort((a, b) => b.date.localeCompare(a.date))) {
+    for (const text of [...(e.unfinished ?? []), ...(e.planned ?? [])]) {
+      if (![...known, ...found.map((f) => f.text)].some((x) => same(x, text))) found.push({ text, created: e.date });
+    }
+  }
+  return found;
+}
+
 const parts = tableOps('parts', PART_FIELDS, 'part', 'Part purchase');
 const items = tableOps('inventory', ITEM_FIELDS, 'description', 'Inventory item');
 
@@ -172,6 +196,29 @@ const OPS = {
   stepOnHand(db, { id, by }, log) {
     const it = find(db.inventory, id, 'inventory item');
     setOnHand(db, { id, onHand: Math.max(0, (it.onHand ?? 0) + by) }, log);
+  },
+  // Adds what a spreadsheet holds and the journal doesn't, so importing the same file twice adds nothing.
+  importWorkbook(db, book, log) {
+    const before = [db.entries, db.tasks, db.parts, db.inventory].map((l) => l.length);
+    let lines = 0;
+    if (book.title && db.title === emptyJournal().title) db.title = cleanText(book.title);
+    for (const day of book.entries) {
+      const e = entryFor(db, cleanDate(day.date));
+      const count = () => ENTRY_LISTS.reduce((t, { key }) => t + e[key].length, 0);
+      const had = count();
+      for (const { key } of ENTRY_LISTS) for (const line of cleanList(day[key])) addUnique(e[key], line);
+      if (count() > had) { lines += count() - had; e.rev++; }
+    }
+    db.entries = db.entries.filter((e) => ENTRY_LISTS.some(({ key }) => e[key].length));
+    addMissing(db.parts, book.parts.map((r) => cleanRecord(PART_FIELDS, r)), ['date', 'part', 'vendor', 'paid']);
+    addMissing(db.inventory, book.inventory.map((r) => cleanRecord(ITEM_FIELDS, { ...r, onHand: r.onHand ?? r.qty })), ['date', 'partNumber', 'description', 'qty']);
+    for (const t of book.tasks) {
+      const text = cleanText(t.text);
+      if (!text || db.tasks.some((x) => same(x.text, text))) continue;
+      db.tasks.push({ id: crypto.randomUUID(), text, created: cleanDate(t.created), closed: t.closed ? cleanDate(t.closed) : null });
+    }
+    const [days, tasks, bought, stock] = [db.entries, db.tasks, db.parts, db.inventory].map((l, i) => l.length - before[i]);
+    log(`Imported a spreadsheet: ${days} new days, ${lines} new lines, ${tasks} tasks, ${bought} purchases, ${stock} inventory items`);
   },
   // A proposal from the chatbot that the person approved.
   applyProposal(db, p, log) {

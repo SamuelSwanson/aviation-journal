@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyOp, cleanJournal, emptyJournal } from '../js/journal.js';
+import { applyOp, cleanJournal, emptyJournal, maybeOpen } from '../js/journal.js';
 import { buildPrompt, readAnswer } from '../js/ask.js';
 import { JournalFile } from '../js/store.js';
 import { Drive } from '../js/drive.js';
 import { practiceJournal } from '../js/practice.js';
 import { workbook } from '../js/xlsx.js';
+import { readWorkbook } from '../js/xlsx-read.js';
 import { fakeDrive } from './fake-drive.js';
 
 const D = '2026-05-10';
@@ -111,4 +112,26 @@ test('reconnects when signed out, and failures never look like an empty journal'
   fake.failNext(403, (url, method) => method === 'PUT');
   await assert.rejects(file.update(add('C')));
   assert.deepEqual(texts(await file.load()), ['A', 'B']);
+});
+
+test('an exported Excel file imports back, and a second import adds nothing', async () => {
+  const wheel = { date: D, part: 'Wheel <&> "A"', paid: 10.5, q1Base: 20, q1Markup: 20, notes: 'two\nlines' };
+  const db = run(practiceJournal(D), ['savePart', { record: wheel }], ['savePart', { record: wheel }], ['addToEntry', { date: '2026-05-09', planned: ['Only planned'] }]);
+  const book = await readWorkbook(workbook(db));
+  assert.deepEqual(book.warnings, []);
+  const once = applyOp(emptyJournal(), 'importWorkbook', book);
+  const bare = (x) => JSON.parse(JSON.stringify({ ...x, log: 0 }, (k, v) => (k === 'id' || k === 'rev' ? undefined : v)));
+  assert.deepEqual(bare(once), bare(db));
+  const twice = applyOp(once, 'importWorkbook', book);
+  assert.deepEqual(bare(twice), bare(once));
+});
+
+test('unfinished lines are offered as tasks unless they were done', () => {
+  const book = { entries: [{ date: '2026-05-01', planned: ['Get jack', 'Order oil'] }, { date: '2026-05-02', done: ['Order oil.'], unfinished: ['Get jack', 'Fix lamp'] }] };
+  assert.deepEqual(maybeOpen(book, null), [{ text: 'Get jack', created: '2026-05-02' }, { text: 'Fix lamp', created: '2026-05-02' }]);
+});
+
+test('other files are refused with a clear message', async () => {
+  await assert.rejects(readWorkbook(new Blob(['hello'])), /not a readable/);
+  await assert.rejects(readWorkbook(new Blob([])), /not a readable/);
 });

@@ -84,7 +84,7 @@ input[type=checkbox] { width: 22px; height: 22px; min-height: 0; margin: 0; flex
 #ask-hints { display: flex; gap: 6px; flex-wrap: wrap; }
 #ask-hints button { font-size: .88rem; padding: 4px 10px; }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
-summary { cursor: pointer; font-weight: 600; min-height: 28px; }
-dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); max-width: 420px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); width: min(560px, calc(100vw - 24px)); max-height: 85dvh; overflow-y: auto; }
 dialog > * { margin-bottom: 12px; }
 dialog::backdrop { background: rgb(0 0 0 / .5); }

@@ -9,7 +9,10 @@ In an "Aviation Journal" folder in the signed-in person's own Google Drive. Noth
 - `journal.json`: everything
 - `backups/`: a copy from each day it changed (the newest 60), and one before each restore
 
-**Never commit a real journal file.** To restore a backup, download it from Drive, then use **Today > Backup and files > Restore from a file**.
+**Never commit a real journal file.** To restore a backup, download it from Drive, then use **Today > Import and export > Import Excel or backup**.
+
+## Excel
+**Export Excel** downloads everything. **Import** reads the original spreadsheet or an export, finds sheets and columns by their headings, and only adds what isn't in the journal yet. It doesn't delete or change existing records.
 
 ## Using ChatGPT
 **Copy for ChatGPT** copies the question and the journal to the clipboard, to paste into ChatGPT. To save changes ChatGPT suggests, paste its answer back and review them. The page never contacts ChatGPT itself.
